@@ -1,2 +1,78 @@
-# DiscordZhTW
-Windows 版 Discord 本機翻譯工具，採用 Rust 與 llama.cpp，支援繁體中文、日文、英文、西班牙文、韓文。
+# Discord 繁中翻譯 2.5.0
+
+Windows x64 的 Discord 桌面翻譯工具。原生 Rust 視窗會跟隨目前頻道和捲動位置，支援繁體中文、日文、英文、西班牙文和韓文。翻譯在本機執行，可使用純 CPU 或一至兩張 NVIDIA 顯卡。
+
+## 下載與安裝
+
+1. 從 [GitHub Releases](https://github.com/isaacjackyang/DiscordZhTW/releases/latest) 下載檔名以 `-windows-x64.zip` 結尾的預編譯套件，完整解壓縮。另附的 `SHA256SUMS.txt` 可用於核對下載檔。
+2. 首次安裝需要網路。安裝程式會從 Hugging Face 下載 [Tencent HY-MT1.5-1.8B Q6_K](https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF) 模型（約 1.47 GB），並從 GitHub 下載 [llama.cpp b13837](https://github.com/ggml-org/llama.cpp/releases/tag/b13837)。請先閱讀 [模型授權及適用地區](https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF/blob/265b2e615a7dc9b06c435dc878829ad99a512ba2/License.txt)。安裝腳本會核對模型和引擎壓縮檔的 SHA-256。
+3. 關閉舊版翻譯窗，在解壓縮的資料夾開啟 PowerShell，執行 `.\Install.ps1`。預編譯套件不需要 Rust。預設會沿用已安裝的引擎。全新安裝會在偵測到 `nvidia-smi` 時下載 CUDA 13.5 版（約 657 MB），否則下載 CPU 版（約 28 MB）。如需指定引擎，可執行 `.\Install.ps1 -Engine CPU` 或 `.\Install.ps1 -Engine CUDA`。
+4. 雙擊桌面上的「Discord 繁中翻譯」，再開啟 Discord 桌面版聊天室。首次載入本機模型需要幾秒鐘。
+
+主程式會安裝至 `%LOCALAPPDATA%\DiscordZhTW\App`。更新時沿用既有偏好設定與已通過校驗的模型。指定引擎重新安裝時，原先的引擎會保留在同一資料夾下的 `Runtime-backup-*` 目錄中。
+
+## 選取與複製
+
+1. 在第一則訊息裡按住滑鼠左鍵，拖曳到最後一則訊息的任意位置。往上或往下都能選取。拖出文字區上緣或下緣可自動捲動。
+2. 按 **Ctrl+C** 或右鍵選 **複製**。只複製選中的原文與譯文，保留換行，略過作者、時間和操作文字。雙語模式會按畫面順序複製兩種文字。若只要一種，先切到「譯文」或「原文」。
+3. 如需保留對話者，從作者名稱開始拖曳，再按右鍵選 **連同作者與時間複製**。也可以在想要的段落上按右鍵，選 **複製整段**。
+4. **Ctrl+A** 全選翻譯窗的訊息。按 **Esc** 取消選取。反白採用 Windows 原生選取色。選取期間暫緩更新同一頻道的文字區，複製或取消選取後可繼續更新。切換頻道會清除先前的選取。
+
+![以自製的中西雙語範例跨選三則訊息](preview.png)
+
+## 語言與顯示
+
+- 點第一排的地球圖示 **介面語言 ▾**，可切換 **繁體中文、日本語、English、Español、한국어**。窄視窗只顯示地球圖示和箭頭。切換後立即更新視窗標題、按鈕、選單和狀態，下次開啟會沿用設定。介面文字內建於程式，切換時不會重載翻譯模型、變更翻譯目標或重新翻譯訊息。
+
+- 點視窗上方的運算裝置按鈕或任一張顯卡卡片，可切換自動模式、純 CPU、單 GPU 或雙 GPU。若同時使用兩種引擎，按鈕會顯示 **CPU+GPU**。
+- **單 GPU** 子選單可指定一張顯卡。**雙 GPU** 子選單可直接選一組兩張不同的顯卡。「自動選卡」會清除該模式的指定卡，交由程式選擇。主選單的勾號表示目前設定的模式，子選單分別記住單卡及雙卡的選擇。
+- 顯卡編號以 NVIDIA 回報的索引為準。程式以每張卡的 UUID 記住選擇，型號相同或下次開機編號改變都能分辨。選單的可用顯存為最近一次偵測值，切換前會先釋放原本的引擎，再重新確認可用顯存。
+- 點第二排右側的 **→ 繁體中文 ▾**，可選擇翻成 **繁體中文、日文、英文、西班牙文或韓文**。程式會自動判斷來源語言，預設翻成台灣繁體中文，簡體中文則使用 OpenCC 字典轉換。切換目標會取消原本的翻譯，自動翻譯開啟時會重新翻譯目前可見的文字。
+- **自動翻譯** 預設開啟。關閉時取消待處理工作、釋放模型並顯示原文，仍可點選單則「翻譯」。若翻譯失敗，可點「重試」。
+- **譯文、雙語、原文** 控制整個翻譯窗，與自動翻譯開關分開。點單則訊息的 **顯示原文** 或 **顯示譯文**，該則就會同時顯示譯文和原文。按 **收起原文** 或 **收起譯文** 可回到剛才的單語顯示。其他訊息和上方的顯示模式都不會改變。相同文字只列一次。
+- **最新** 移至底部，**置頂** 將翻譯窗固定在其他視窗上方，**A−、A+** 可調整字級。關閉翻譯窗會結束私人翻譯服務。
+
+## 切換頻道與效能
+
+- 每張使用中的顯卡各有一張單行卡片，顯示編號、型號、**GPU 使用率** 和 **VRAM 已用量／總容量**（GiB）。數字包含遊戲及其他程式使用的資源。空間足夠時，數值旁會顯示進度條。雙卡在寬視窗並排，在窄視窗上下排列。純 CPU 模式隱藏所有顯卡卡片。
+- 程式透過 NVIDIA 驅動程式的 NVML 約每秒更新一次。若無法使用 NVML，會改由背景的 `nvidia-smi` 降低頻率查詢。無法取得的數值顯示「—」。使用純 CPU 或最小化翻譯窗時暫停監測。
+- 每隔約 40 毫秒檢查 Discord 視窗標題是否變動。換頻道時會提前讀取可見訊息，取消舊頻道工作，並行翻譯新畫面。若 Discord 尚未更新標題或兩個頻道標題相同，則由定期掃描偵測切換。
+- 同頻道的相同內容只需翻譯一次。最近的譯文最多暫存在記憶體 5 分鐘、共 192 則。切回頻道時，只有頻道與原文都相符的訊息會沿用譯文。變更目標語言、關閉自動翻譯、最小化或關閉 Discord、讀取失敗及結束程式都會清除快取。
+- **自動模式** 依可用顯存及負載選擇裝置。兩張 NVIDIA 顯卡各有至少 5,500 MiB 可用顯存且使用率低於 40% 時，可同時使用兩張卡，合計最多並行處理 16 則訊息。
+- **純 CPU** 只使用處理器。**單 GPU** 和 **雙 GPU** 分別使用一張或兩張可用顯存達 3,500 MiB 的 NVIDIA 顯卡。若指定卡未連接、顯存不足或無法載入，會改用其餘指定卡或 CPU，不會擅自使用其他顯卡。可用資源恢復後，再選一次原本的顯卡或組合即可重試。
+- 切換裝置會重新載入引擎，保留現有譯文、雙語顯示和選取範圍，並接續處理尚未完成的訊息。關閉自動翻譯時仍可切換裝置，手動翻譯時才啟動引擎。下次開啟會沿用上次在選單勾選的模式。
+- 若只想這次用 CPU，可關閉翻譯窗後在 PowerShell 執行下列指令。`--cpu` 或環境變數 `DISCORD_ZHTW_MAX_GPUS`（`0` 為純 CPU、`1` 為單 GPU）只在啟動時覆蓋設定，仍可在選單切換。
+
+```powershell
+& "$env:LOCALAPPDATA\DiscordZhTW\App\DiscordZhTW.exe" --cpu
+```
+
+## 本機執行與限制
+
+主程式以 Rust 編寫，採用 Win32、Windows RichEdit 與 UI Automation，不需要 .NET、瀏覽器或 Discord 改版框架。會讀取桌面版 Discord 當前可見的文字訊息。Discord 最小化時暫停讀取。程式不讀取權杖、不代為傳送訊息，也不修改 Discord 安裝檔。
+
+執行時請保留安裝目錄的 `App`、`Runtime` 及 `Models` 三個資料夾。主程式會自動啟動及關閉 llama.cpp。五種語言共用一個模型，不需要另開伺服器、安裝 Ollama 或設定 API 金鑰。OpenCC 字典已編入 Rust 主程式。
+
+- 模型推論沿用本機的 [llama.cpp](https://github.com/ggml-org/llama.cpp) 原生執行檔及 [Tencent HY-MT1.5-1.8B GGUF](https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF) Q6_K 模型。引擎只監聽 `127.0.0.1` 的動態連接埠，每次啟動使用不同金鑰。優先選擇有足夠顯示記憶體的 NVIDIA 顯卡，否則嘗試 CPU。模型授權見 `Models\License.txt`，[OpenCC](https://github.com/BYVoid/OpenCC) 字典授權見 `App\OpenCC`。
+- 翻譯窗不將對話寫入檔案。手動複製的文字交由 Windows 剪貼簿管理。使用者偏好設定保存在 `%LOCALAPPDATA%\DiscordZhTW\preferences.json`。
+- 範圍限可見訊息正文，不含圖片、語音、附件、引用預覽及隱藏的暴雷內容。純漢字日文可能視為中文。無障礙介面若未提供格式，部分空白、分行、程式碼和提及可能改變。若 Discord 更新後無法讀到訊息，可檢查 `src\reader.rs`。
+
+## 從原始碼建置與測試
+
+需要 Windows x64、Rust MSVC 工具鏈、Visual Studio C++ 建置工具及 Windows SDK。先關閉翻譯窗，在含有 `Cargo.toml` 的專案目錄用 PowerShell 執行 `.\Install.ps1`。也可用 `-LlamaBin` 指定已解壓縮的 llama.cpp b13837 目錄，CUDA 版需將配套的 CUDA 執行庫放在同一目錄。
+
+```powershell
+cargo test --locked --release
+cargo test --locked --release --bin DiscordZhTW installed_languages -- --ignored --nocapture
+cargo test --locked --release --bin DiscordZhTW installed_discord -- --ignored --nocapture
+cargo test --locked --release --bin DiscordZhTW channel_burst -- --ignored --nocapture
+cargo test --locked --release --bin DiscordZhTW rapid_channel_changes -- --ignored --nocapture
+cargo test --locked --release --bin DiscordZhTW switch_devices_live -- --ignored --nocapture
+cargo test --locked --release --bin DiscordZhTW select_physical_gpus -- --ignored --nocapture
+```
+
+第一項使用合成訊息驗證跨則拖曳與複製，不覆蓋使用者的剪貼簿。第二項用已安裝的模型測試五種目標語言。第三項需開啟有文字訊息的 Discord 聊天室，測試只輸出處理數量。第四項模擬初次載入、切換至三個新頻道及切回先前的頻道，每批 12 則不同的測試訊息，計時不含 Discord 載入、讀取及視窗繪製。第五項檢查翻譯進行中連續換頻道，最後一批 24 則是否全部完成。第六項依序切換四種裝置模式，檢查翻譯結果和既有內容。
+
+第七項需要兩張可用顯卡，驗證指定各張顯卡、雙卡組合和缺卡回退時的實際翻譯與裝置名稱。
+
+如需移除，關閉翻譯窗，移除桌面捷徑及 `%LOCALAPPDATA%\DiscordZhTW` 資料夾即可。該目錄也包含上一版的備份。程式沒有設定開機自動啟動或安裝常駐 Windows 服務。
