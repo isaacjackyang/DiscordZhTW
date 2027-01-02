@@ -6,10 +6,12 @@ mod device_menu;
 mod document;
 mod engine;
 mod error_text;
+mod kanji;
 mod language;
 mod model;
 mod monitor;
 mod reader;
+mod segments;
 mod telemetry;
 mod translate;
 #[cfg(test)]

@@ -1,4 +1,7 @@
-use crate::language::Language;
+use crate::{
+    language::Language,
+    segments::{self, han, Source},
+};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -8,7 +11,7 @@ use std::sync::LazyLock;
 static PROTECTED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)(?s:```.*?(?:```|\z))|``[^`\r\n]*``|`[^`\r\n]*`",
-        r"|(?:[a-z][a-z0-9+.-]*://|www\.|discord\.gg/|discord(?:app)?\.com/)[^\s<>`，。！？、；（）【】]+",
+        r"|(?:[a-z][a-z0-9+.-]*://|www\.|discord\.gg/|discord(?:app)?\.com/)[^\s<>`，。！？、；：（）【】「」『』]+",
         r"|<(?:[@#:]|a:|t:|/)[^<>\r\n]+>|[\w.%+-]+@[\w.-]+\.[\w-]+|[@#][\w.-]+|:[\w+-]+:",
         r"|\r\n?|[\n\x0c\u{85}\u{2028}\u{2029}]",
     ))
@@ -23,20 +26,22 @@ fn run(
     cancelled: &dyn Fn() -> bool,
     translate: impl Fn(&str) -> Result<String, String>,
 ) -> Result<String, String> {
-    run_to(input, Language::TraditionalChinese, cancelled, translate)
+    run_to(input, Language::TraditionalChinese, cancelled, |s, _| {
+        translate(s)
+    })
 }
 
 /// Returns the complete result only if every part can be handled without inference.
 /// Use the same scanner as run_to, stopping as soon as a model call is needed.
 pub fn local_only(input: &str, target: Language) -> Option<String> {
-    run_to(input, target, &|| false, |_| Err(String::new())).ok()
+    run_to(input, target, &|| false, |_, _| Err(String::new())).ok()
 }
 
 pub fn run_to(
     input: &str,
     target: Language,
     cancelled: &dyn Fn() -> bool,
-    translate: impl Fn(&str) -> Result<String, String>,
+    translate: impl Fn(&str, Source) -> Result<String, String>,
 ) -> Result<String, String> {
     let check = || {
         if cancelled() {
@@ -66,28 +71,49 @@ pub fn run_to(
             check()?;
             let (chunk, remaining) = rest.split_at(chunk_end(rest));
             rest = remaining;
-            let left = chunk.trim_start();
-            let text = left.trim_end();
-            result.push_str(&chunk[..chunk.len() - left.len()]);
-            let inline;
-            let answer;
-            let output = if needs_model(text, target) {
-                answer = preserve_integer(text, translate(text)?);
+            segments::visit(chunk, target, |part, source| {
                 check()?;
-                inline = MODEL_BREAKS.replace_all(answer.trim(), " ");
-                if inline.is_empty() {
-                    return Err("翻譯結果不完整".to_owned());
+                let left = part.trim_start();
+                if left.is_empty() {
+                    result.push_str(part);
+                    return Ok(());
                 }
-                inline.as_ref()
-            } else {
-                text
-            };
-            if target == Language::TraditionalChinese {
-                append_taiwan(&mut result, output);
-            } else {
-                result.push_str(output);
-            }
-            result.push_str(&left[text.len()..]);
+                let text = left.trim_end();
+                result.push_str(&part[..part.len() - left.len()]);
+                if target == Language::TraditionalChinese {
+                    if let Some((prefix, translated, suffix)) = segments::fixed(text, source) {
+                        result.push_str(prefix);
+                        result.push_str(&translated);
+                        result.push_str(if suffix == "." { "。" } else { suffix });
+                        result.push_str(&left[text.len()..]);
+                        return Ok(());
+                    }
+                }
+                let inline;
+                let answer;
+                let output = if needs_model(text, source, target) {
+                    answer = preserve_integer(text, translate(text, source)?);
+                    check()?;
+                    inline = MODEL_BREAKS.replace_all(answer.trim(), " ");
+                    if inline.is_empty() {
+                        return Err("翻譯結果不完整".to_owned());
+                    }
+                    inline.as_ref()
+                } else {
+                    text
+                };
+                if target == Language::TraditionalChinese {
+                    if source != Source::Chinese && output.contains("准時") {
+                        append_taiwan(&mut result, &output.replace("准時", "準時"));
+                    } else {
+                        append_taiwan(&mut result, output);
+                    }
+                } else {
+                    result.push_str(output);
+                }
+                result.push_str(&left[text.len()..]);
+                Ok(())
+            })?;
         }
         at = span.end;
         result.push_str(&input[span]);
@@ -139,39 +165,15 @@ fn chunk_end(text: &str) -> usize {
     text.len()
 }
 
-fn han(ch: char) -> bool {
-    matches!(ch as u32, 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af)
-}
-
-fn needs_model(text: &str, target: Language) -> bool {
+fn needs_model(text: &str, source: Source, target: Language) -> bool {
     use Language::*;
-    let mut letters = text.chars().filter(|ch| ch.is_alphabetic()).peekable();
-    if letters.peek().is_none() {
+    if source == Source::Neutral {
         return false;
     }
     match target {
-        TraditionalChinese => letters.any(|ch| {
-            !han(ch) && !matches!(ch as u32, 0x3100..=0x312f | 0x31a0..=0x31bf | 0x3005 | 0x3006)
-        }),
-        Japanese => {
-            // Han by itself is ambiguous when Japanese is the requested output.
-            let mut kana = false;
-            for ch in letters {
-                match ch as u32 {
-                    0x3005 | 0x3006 | 0x30fc | 0xff70 => {}
-                    0x3041..=0x309f | 0x30a1..=0x30ff | 0x31f0..=0x31ff | 0xff66..=0xff9f => {
-                        kana = true
-                    }
-                    _ if han(ch) => {}
-                    _ => return true,
-                }
-            }
-            !kana
-        }
-        Korean => letters.any(|ch| {
-            !matches!(ch as u32, 0x1100..=0x11ff | 0x3130..=0x318f | 0xa960..=0xa97f
-                | 0xac00..=0xd7ff | 0xffa0..=0xffdc)
-        }),
+        TraditionalChinese => source != Source::Chinese,
+        Japanese => !matches!(source, Source::Japanese | Source::Kanji),
+        Korean => source != Source::Korean,
         English | Spanish => !known_phrase(text, target),
     }
 }
@@ -325,7 +327,10 @@ mod tests {
     use Language::*;
 
     fn no_model(text: &str) -> String {
-        run(text, &|| false, |_| panic!("unnecessary model call")).unwrap()
+        run(text, &|| false, |part| {
+            panic!("unnecessary model call for {part:?} in {text:?}")
+        })
+        .unwrap()
     }
 
     #[test]
@@ -391,14 +396,14 @@ mod tests {
     fn translate_just_foreign_lines_without_chinese_postprocessing() {
         let input = "こんにちは！\n<@123> Hello there!\r\n`软件`";
         assert_eq!(local_only(input, Japanese), None);
-        let result = run_to(input, Japanese, &|| false, |text| {
+        let result = run_to(input, Japanese, &|| false, |text, _| {
             assert_eq!(text, "Hello there!");
             Ok("やあ！".into())
         });
         assert_eq!(result.unwrap(), "こんにちは！\n<@123> やあ！\r\n`软件`");
         for lang in [Japanese, English, Spanish, Korean] {
             assert_eq!(
-                run_to("测试", lang, &|| false, |_| Ok("软件".into())).unwrap(),
+                run_to("测试", lang, &|| false, |_, _| Ok("软件".into())).unwrap(),
                 "软件"
             );
         }
@@ -414,7 +419,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(answer, chinese);
-        let back = run_to(&answer, Language::Spanish, &|| false, |s| {
+        let back = run_to(&answer, Language::Spanish, &|| false, |s, _| {
             assert_eq!(s, chinese);
             Ok(input.to_owned())
         })
@@ -480,5 +485,158 @@ mod tests {
             run("abc", &|| false, |_| Err("timeout".into())),
             Err("timeout".into())
         );
+    }
+
+    #[test]
+    fn kanji_notices_and_chinese_prose() {
+        for (input, expected) in [
+            ("立入禁止", "禁止進入"),
+            ("🚫「立入禁止」！", "🚫「禁止進入」！"),
+            ("你好 立入禁止", "你好 禁止進入"),
+            ("本日休業 / 立入禁止", "今日公休 / 禁止進入"),
+            ("本日 午後８時集合", "今天下午 8 點集合"),
+            ("金曜日午後7時集合", "星期五下午 7 點集合"),
+            (
+                "@Kai 参加者募集中！\r\n软件更新完成",
+                "@Kai 正在招募參加者！\r\n軟體更新完成",
+            ),
+            (
+                "請準時到場。関係者以外立入禁止！",
+                "請準時到場。非相關人員禁止進入！",
+            ),
+            (
+                "https://example.com！立入禁止",
+                "https://example.com！禁止進入",
+            ),
+        ] {
+            assert_eq!(no_model(input), expected);
+            assert_eq!(
+                local_only(input, TraditionalChinese).as_deref(),
+                Some(expected)
+            );
+        }
+        for chinese in [
+            "明日",
+            "大丈夫",
+            "東京",
+            "你準備完了嗎？",
+            "準備完了沒？",
+            "更新完了再開機",
+            "作業完了沒",
+            "遊戲更新完成",
+            "我去過東京駅",
+            "請勿靠近「立入禁止」的區域。",
+        ] {
+            assert_eq!(no_model(chinese), chinese);
+        }
+        assert_eq!(
+            local_only("立入禁止", Japanese).as_deref(),
+            Some("立入禁止")
+        );
+        assert_eq!(local_only("東京駅東口集合", TraditionalChinese), None);
+        let result = run_to(
+            "東京駅東口集合",
+            TraditionalChinese,
+            &|| false,
+            |input, lang| {
+                assert_eq!(lang, Source::Kanji);
+                assert!(lang.instruction(input, TraditionalChinese).contains("日文"));
+                Ok("在東京站東口集合".into())
+            },
+        );
+        assert_eq!(result.unwrap(), "在東京站東口集合");
+    }
+
+    #[test]
+    fn mixed_sentences_keep_target_text_and_protected_spans() {
+        let input =
+            "明天一起吃飯嗎？ Can you book a table? ¿Cuántas personas vienen? 저는 두 명이에요.";
+        let out = run_to(input, TraditionalChinese, &|| false, |part, lang| {
+            Ok(match (part, lang) {
+                ("Can you book a table?", Source::English) => "可以幫忙訂位嗎？",
+                ("¿Cuántas personas vienen?", Source::Spanish) => "有幾個人會來？",
+                _ => panic!("unexpected fragment {part} {lang:?}"),
+            }
+            .into())
+        })
+        .unwrap();
+        assert_eq!(
+            out,
+            "明天一起吃飯嗎？ 可以幫忙訂位嗎？ 有幾個人會來？ 我這邊有兩人。"
+        );
+        assert_eq!(no_model("우리 팀은 12명입니다!"), "我們隊上有12人!");
+        assert_eq!(
+            no_model("우리 세 명이에요. ¡Hasta mañana!"),
+            "我們有三人。 明天見!"
+        );
+        assert_eq!(
+            local_only("저는 두 명이에요", Korean).as_deref(),
+            Some("저는 두 명이에요")
+        );
+        let jp = run_to(
+            "請準時到場。明日もよろしく！",
+            Japanese,
+            &|| false,
+            |s, _| {
+                assert_eq!(s, "請準時到場。");
+                Ok("時間通りに来てください。".into())
+            },
+        )
+        .unwrap();
+        assert_eq!(jp, "時間通りに来てください。明日もよろしく！");
+        let syntax =
+            "<@123> 立入禁止 / `本日休業`  https://example.com/立入禁止\r\n#立入禁止 <:hi:234>";
+        assert_eq!(no_model(syntax), syntax.replacen("立入禁止", "禁止進入", 1));
+    }
+
+    #[test]
+    fn inline_language_switches_keep_names_numbers_and_same_language_context() {
+        let mixed = "大家好 こんにちは 안녕하세요 Hello gracias";
+        let out = run(mixed, &|| false, |s| {
+            Ok(match s {
+                "こんにちは" => "你好",
+                "안녕하세요" => "您好",
+                "Hello" => "哈囉",
+                "gracias" => "謝謝",
+                _ => panic!("unexpected fragment {s}"),
+            }
+            .into())
+        })
+        .unwrap();
+        assert_eq!(out, "大家好 你好 您好 哈囉 謝謝");
+        for text in [
+            "Hello José!",
+            "See you at the café.",
+            "Dr. Lee paid $3.50. See you at 8:30.",
+            "RTX 5060 Ti を使います。",
+            "Meet on 01/02/2027 at 8:30!",
+            "¡Hola! ¿Jugamos mañana en el café?",
+        ] {
+            let calls = Cell::new(0);
+            run(text, &|| false, |part| {
+                calls.set(calls.get() + 1);
+                assert_eq!(part, text);
+                Ok("測試".into())
+            })
+            .unwrap();
+            assert_eq!(calls.get(), 1);
+        }
+    }
+
+    #[test]
+    fn cancelling_between_languages_returns_no_partial_message() {
+        let stop = Cell::new(false);
+        let calls = Cell::new(0);
+        let answer = run(
+            "你好！Hello! ¿Cómo estás? ありがとう。",
+            &|| stop.get(),
+            |_| {
+                calls.set(calls.get() + 1);
+                stop.set(true);
+                Ok("你好".into())
+            },
+        );
+        assert!(answer.is_err());
+        assert_eq!(calls.get(), 1);
     }
 }
