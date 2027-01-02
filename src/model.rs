@@ -52,6 +52,8 @@ pub struct Prefs {
     pub mode: Mode,
     pub font: i32,
     pub target: Language,
+    pub draft_target: Language,
+    pub draft_open: bool,
     pub ui_language: Language,
     pub device: DeviceChoice,
     single_gpu: Vec<String>,
@@ -87,6 +89,11 @@ impl Prefs {
             pin: v["Pin"].as_bool().unwrap_or(false),
             mode: Mode::from(v["Display"].as_i64().unwrap_or_default()),
             target: Language::from_code(v["Target"].as_str().unwrap_or("zh-TW")),
+            draft_target: Language::ALL
+                .into_iter()
+                .find(|lang| Some(lang.code()) == v["DraftTarget"].as_str())
+                .unwrap_or(Language::English),
+            draft_open: v["DraftOpen"].as_bool().unwrap_or(true),
             ui_language: Language::from_code(v["UiLanguage"].as_str().unwrap_or("zh-TW")),
             device: DeviceChoice::from_code(v["Device"].as_str().unwrap_or("auto")),
             single_gpu: ids("SingleGpu"),
@@ -110,6 +117,7 @@ impl Prefs {
         let data = serde_json::json!({
             "Auto":self.auto, "Pin":self.pin, "Font":self.font, "Display":self.mode as u8,
             "Target":self.target.code(), "UiLanguage":self.ui_language.code(),
+            "DraftTarget":self.draft_target.code(), "DraftOpen":self.draft_open,
             "Device":self.device.code(),
             "SingleGpu":self.single_gpu, "DualGpus":self.dual_gpus,
             "Left":x, "Top":y, "Width":w, "Height":h
@@ -204,6 +212,35 @@ impl Row {
             },
         }
     }
+    fn start(
+        &mut self,
+        target: Language,
+        engine: &Arc<Engine>,
+        output: &mpsc::Sender<Answer>,
+        window: &Arc<AtomicIsize>,
+    ) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.job = Some(cancel.clone());
+        let (engine, tx, window) = (engine.clone(), output.clone(), window.clone());
+        let input = self.msg.body.clone();
+        thread::spawn(move || {
+            let stopped = || cancel.load(Ordering::Acquire);
+            let result = translate::run_to(&input, target, &stopped, |s, source| {
+                engine.translate(s, source, target, &stopped)
+            });
+            if !stopped() && tx.send((cancel, result)).is_ok() {
+                notify(&window);
+            }
+        });
+    }
+    fn owns(&self, token: &Arc<AtomicBool>) -> bool {
+        self.job.as_ref().is_some_and(|t| Arc::ptr_eq(t, token))
+    }
+    fn finish(&mut self, answer: Result<String, String>) {
+        self.result = Some(answer);
+        self.job = None;
+        self.wanted = false;
+    }
     fn cancel(&mut self) {
         if let Some(flag) = self.job.take() {
             flag.store(true, Ordering::Release);
@@ -226,6 +263,8 @@ struct Cached {
 pub struct Model {
     pub prefs: Prefs,
     pub rows: Vec<Row>,
+    // Shares the translation scheduler, but never belongs to a channel or its cache.
+    draft: Row,
     pub channel: String,
     pub room: String,
     pub discord: isize,
@@ -313,6 +352,8 @@ impl Model {
             prefs.pin = false;
             prefs.font = 16;
             prefs.target = Language::TraditionalChinese;
+            prefs.draft_target = Language::TraditionalChinese;
+            prefs.draft_open = true;
             prefs.ui_language = Language::TraditionalChinese;
         }
         // A launch flag is temporary. Only an explicit menu selection persists.
@@ -325,6 +366,7 @@ impl Model {
         let mut state = Self {
             prefs,
             rows: vec![],
+            draft: Row::new(Message::default()),
             channel: String::new(),
             room: String::new(),
             discord: 0,
@@ -400,6 +442,7 @@ impl Model {
         self.warming = Some(thread::spawn(move || engine.warm_up()));
     }
     fn replace_engine(&mut self) {
+        self.draft.cancel();
         self.engine.stop();
         self.warming = None;
         self.engine = Arc::new(Engine::with_selection(
@@ -504,12 +547,14 @@ impl Model {
             self.read_error = result.is_err();
             changed |= self.merge(result.unwrap_or_default());
         }
+        let mut draft_done = false;
         while let Ok((token, answer)) = self.answers.try_recv() {
-            if let Some(row) = self
-                .rows
-                .iter_mut()
-                .find(|r| r.job.as_ref().is_some_and(|t| Arc::ptr_eq(t, &token)))
-            {
+            if self.draft.owns(&token) {
+                self.draft.finish(answer);
+                draft_done = true;
+                continue;
+            }
+            if let Some(row) = self.rows.iter_mut().find(|r| r.owns(&token)) {
                 if self.prefs.auto {
                     if let Ok(ref t) = answer {
                         if self.recent.len() == CACHE_SIZE {
@@ -523,9 +568,7 @@ impl Model {
                         });
                     }
                 }
-                row.result = Some(answer);
-                row.job = None;
-                row.wanted = false;
+                row.finish(answer);
                 changed = true;
                 // A repeated line in the same channel needs only one inference.
                 if let Some(entry) = self
@@ -545,7 +588,7 @@ impl Model {
                 }
             }
         }
-        if changed {
+        if changed || draft_done {
             self.pump();
         }
         changed
@@ -561,6 +604,18 @@ impl Model {
             .map(|r| r.msg.body.clone())
             .collect();
         let mut free = self.engine.capacity().saturating_sub(running.len());
+        // A reply gets the next available slot, even when the chat feed is paused.
+        if free > 0 && self.draft.wanted && self.draft.job.is_none() {
+            self.draft.start(
+                self.prefs.draft_target,
+                &self.engine,
+                &self.output,
+                &self.window,
+            );
+        }
+        if self.draft.job.is_some() {
+            free = free.saturating_sub(1);
+        }
         for priority in [true, false] {
             for row in self.rows.iter_mut().rev() {
                 if row.result.is_some()
@@ -579,33 +634,52 @@ impl Model {
                 if free == 0 {
                     continue;
                 }
-                let cancel = Arc::new(AtomicBool::new(false));
-                row.job = Some(cancel.clone());
+                row.start(self.prefs.target, &self.engine, &self.output, &self.window);
                 running.push(row.msg.body.clone());
-                let (engine, tx, input) = (
-                    self.engine.clone(),
-                    self.output.clone(),
-                    row.msg.body.clone(),
-                );
-                let target = self.prefs.target;
-                let window = self.window.clone();
-                thread::spawn(move || {
-                    let stopped = || cancel.load(Ordering::Acquire);
-                    let result = translate::run_to(&input, target, &stopped, |s, source| {
-                        engine.translate(s, source, target, &stopped)
-                    });
-                    if !stopped() && tx.send((cancel, result)).is_ok() {
-                        notify(&window);
-                    }
-                });
                 free -= 1;
             }
         }
         if self.device_choice == DeviceChoice::DualGpu
             && self.device_mode == DeviceMode::Standby
-            && !running.is_empty()
+            && (!running.is_empty() || self.draft.job.is_some())
         {
             self.warm_up();
+        }
+    }
+    pub fn draft_result(&self) -> Option<&Result<String, String>> {
+        self.draft.result.as_ref()
+    }
+    pub fn set_draft_target(&mut self, target: Language) {
+        if self.prefs.draft_target != target {
+            self.prefs.draft_target = target;
+            self.prepare_draft();
+            self.pump();
+        }
+    }
+    pub fn set_draft(&mut self, text: String) {
+        if self.draft.msg.body == text {
+            return;
+        }
+        self.draft.msg.body = text;
+        self.prepare_draft();
+        self.pump();
+    }
+    pub fn retry_draft(&mut self) {
+        if matches!(self.draft.result, Some(Err(_))) {
+            self.prepare_draft();
+            self.pump();
+        }
+    }
+    fn prepare_draft(&mut self) {
+        self.draft.cancel();
+        self.draft.result = None;
+        self.draft.wanted = !self.draft.msg.body.trim().is_empty();
+        if self.draft.wanted {
+            if let Some(local) =
+                translate::local_only(&self.draft.msg.body, self.prefs.draft_target)
+            {
+                self.draft.finish(Ok(local));
+            }
         }
     }
     pub fn set_target(&mut self, target: Language) {
@@ -799,6 +873,7 @@ impl Model {
     }
     pub fn shutdown(&mut self) {
         self.window.store(-1, Ordering::Release);
+        self.draft.cancel();
         self.rows.clear();
         self.engine.stop();
     }
@@ -831,7 +906,11 @@ mod tests {
         let mut prefs = Prefs::load_in(&dir);
         assert_eq!(prefs.device, DeviceChoice::Auto);
         assert_eq!(prefs.ui_language, Language::TraditionalChinese);
+        assert_eq!(prefs.draft_target, Language::English);
+        assert!(prefs.draft_open);
         assert!(prefs.gpu_ids(DeviceChoice::SingleGpu).is_empty());
+        prefs.draft_target = Language::Japanese;
+        prefs.draft_open = false;
         prefs.single_gpu = vec!["GPU-2".into()];
         prefs.dual_gpus = vec!["GPU-0".into(), "GPU-3".into()];
         prefs.ui_language = Language::Spanish;
@@ -851,22 +930,150 @@ mod tests {
             assert!(!prefs.auto);
             assert_eq!(prefs.mode, Mode::Both);
             assert_eq!(prefs.target, Language::Korean);
+            assert_eq!(prefs.draft_target, Language::Japanese);
+            assert!(!prefs.draft_open);
             assert_eq!(prefs.ui_language, Language::Spanish);
         }
         prefs.target = Language::English;
         for ui in Language::ALL {
             prefs.ui_language = ui;
+            prefs.draft_target = ui;
             assert!(prefs.save_in(&dir));
             prefs = Prefs::load_in(&dir);
             assert_eq!(prefs.ui_language, ui);
             assert_eq!(prefs.target, Language::English);
+            assert_eq!(prefs.draft_target, ui);
         }
-        fs::write(&settings, r#"{"UiLanguage":"unknown","Target":"es"}"#).unwrap();
+        fs::write(
+            &settings,
+            r#"{"UiLanguage":"unknown","Target":"es","DraftTarget":"?"}"#,
+        )
+        .unwrap();
         let recovered = Prefs::load_in(&dir);
         assert_eq!(recovered.ui_language, Language::TraditionalChinese);
         assert_eq!(recovered.target, Language::Spanish);
+        assert_eq!(recovered.draft_target, Language::English);
         fs::remove_file(settings).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn draft_is_independent_of_chat_target_even_without_discord() {
+        use Language::*;
+        let mut app = Model::new(true);
+        app.merge(Frame::default());
+        app.toggle();
+        app.set_draft("立入禁止\r\n@Kai".into());
+        assert_eq!(
+            app.draft_result().unwrap().as_deref(),
+            Ok("禁止進入\r\n@Kai")
+        );
+        app.set_draft_target(Japanese);
+        assert_eq!(
+            app.draft_result().unwrap().as_deref(),
+            Ok("立入禁止\r\n@Kai")
+        );
+        assert_eq!(app.prefs.target, TraditionalChinese);
+        app.set_draft_target(TraditionalChinese);
+        app.set_target(Korean);
+        assert_eq!(
+            app.draft_result().unwrap().as_deref(),
+            Ok("禁止進入\r\n@Kai")
+        );
+        app.set_draft_target(Korean);
+        assert!(app.draft_result().is_none() && app.draft.wanted);
+        app.set_draft(" \r\n".into());
+        assert!(app.draft_result().is_none() && !app.draft.wanted);
+    }
+
+    #[test]
+    fn draft_answers_are_private_and_cannot_replace_newer_input() {
+        let mut app = Model::new(true);
+        app.set_draft_target(Language::English);
+        let token = || Arc::new(AtomicBool::new(false));
+        let first = token();
+        app.set_draft("我今天有空".into());
+        app.draft.job = Some(first.clone());
+        app.set_draft("我明天有空".into());
+        let second = token();
+        app.draft.job = Some(second.clone());
+        app.set_draft_target(Language::Spanish);
+        let third = token();
+        app.draft.job = Some(third.clone());
+        app.merge(frame("b", &["3"]));
+        app.set_target(Language::Korean);
+        assert!(!third.load(Ordering::Acquire));
+        for old in [first, second] {
+            assert!(old.load(Ordering::Acquire));
+            app.output.send((old, Ok("stale".into()))).unwrap();
+        }
+        assert!(!app.poll());
+        assert!(app.draft_result().is_none());
+        app.output
+            .send((third, Ok("Mañana estoy libre".into())))
+            .unwrap();
+        assert!(!app.poll());
+        assert_eq!(
+            app.draft_result().unwrap().as_deref(),
+            Ok("Mañana estoy libre")
+        );
+        assert!(app.recent.is_empty() && app.rows[0].result.is_none());
+        app.set_draft("等一下".into());
+        let cleared = token();
+        app.draft.job = Some(cleared.clone());
+        app.set_draft(String::new());
+        assert!(cleared.load(Ordering::Acquire));
+        app.output.send((cleared, Ok("stale".into()))).unwrap();
+        assert!(!app.poll());
+        assert!(app.draft_result().is_none() && !app.draft.wanted);
+    }
+
+    #[test]
+    fn draft_retains_pending_work_across_engine_restarts_and_can_retry() {
+        let mut app = Model::new(true);
+        app.set_device(DeviceChoice::Cpu, vec![]);
+        app.set_draft_target(Language::English);
+        app.set_draft("我明天有空".into());
+        let first = Arc::new(AtomicBool::new(false));
+        app.draft.job = Some(first.clone());
+        app.toggle();
+        assert!(first.load(Ordering::Acquire) && app.draft.wanted);
+        let second = Arc::new(AtomicBool::new(false));
+        app.draft.job = Some(second.clone());
+        app.set_device(DeviceChoice::SingleGpu, vec![]);
+        assert!(second.load(Ordering::Acquire) && app.draft.wanted);
+        let third = Arc::new(AtomicBool::new(false));
+        app.draft.job = Some(third.clone());
+        app.output.send((third, Err("test error".into()))).unwrap();
+        assert!(!app.poll());
+        assert!(app.draft_result().unwrap().is_err() && !app.draft.wanted);
+        app.retry_draft();
+        assert!(app.draft_result().is_none() && app.draft.wanted);
+    }
+
+    #[test]
+    fn draft_waits_for_a_free_slot_and_gets_priority_over_chat() {
+        let mut app = Model::new(true);
+        app.set_device(DeviceChoice::Cpu, vec![]);
+        // A stopped engine permits checking scheduling without launching a model.
+        app.engine.stop();
+        let slots = app.engine.capacity();
+        app.merge(frame("busy", &vec!["id"; slots + 1]));
+        for (i, row) in app.rows.iter_mut().enumerate() {
+            row.msg.body = format!("Can we meet tomorrow near station {i}?");
+            if i < slots {
+                row.job = Some(Arc::new(AtomicBool::new(false)));
+            }
+        }
+        app.sample = false;
+        app.set_draft("Can we meet today instead?".into());
+        assert!(app.draft.wanted && app.draft.job.is_none());
+        let first = app.rows[0].job.clone().unwrap();
+        app.output.send((first, Ok("test".into()))).unwrap();
+        assert!(app.poll());
+        assert!(app.draft.job.is_some());
+        assert!(app.rows[slots].job.is_none());
+        app.shutdown();
     }
 
     #[test]

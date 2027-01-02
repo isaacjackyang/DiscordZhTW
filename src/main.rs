@@ -2,6 +2,7 @@
 #[cfg(test)]
 mod checks;
 mod chrome;
+mod composer;
 mod device_menu;
 mod document;
 mod engine;
@@ -57,6 +58,8 @@ fn xy(l: isize) -> POINT {
 struct App {
     hwnd: HWND,
     edit: HWND,
+    composer: composer::Composer,
+    last_focus: HWND,
     model: Model,
     inventory: device_menu::Inventory,
     monitor: monitor::Monitor,
@@ -76,8 +79,10 @@ unsafe fn language_menu(action: Action, prefs: &model::Prefs) -> Option<HMENU> {
     let interface = action == Action::UiLanguage;
     let (heading, current) = if interface {
         (ui.ui_label(), ui)
+    } else if action == Action::DraftTarget {
+        (ui.target_label(true), prefs.draft_target)
     } else {
-        (ui.target_label(), prefs.target)
+        (ui.target_label(false), prefs.target)
     };
     let menu = CreatePopupMenu();
     if menu.is_null() {
@@ -207,7 +212,7 @@ impl App {
                 redraw = false;
                 self.notice = None;
             }
-            Action::UiLanguage | Action::Target => {
+            Action::UiLanguage | Action::Target | Action::DraftTarget => {
                 let Some(target) = choose_language(self.hwnd, action, &self.model.prefs) else {
                     return;
                 };
@@ -215,11 +220,26 @@ impl App {
                     self.set_ui_language(target);
                     return;
                 }
+                if action == Action::DraftTarget {
+                    if self.model.prefs.draft_target != target {
+                        self.model.set_draft_target(target);
+                        self.composer.refresh(&self.model);
+                        self.save();
+                        invalidate(self.hwnd);
+                    }
+                    return;
+                }
                 if self.model.prefs.target == target {
                     return;
                 }
                 self.model.set_target(target);
             }
+            Action::DraftToggle => {
+                self.toggle_draft();
+                redraw = false;
+            }
+            Action::DraftClear => return self.clear_draft(),
+            Action::DraftCopy => return self.copy_draft(),
             Action::Display(mode) => {
                 self.model.prefs.mode = mode;
                 for row in &mut self.model.rows {
@@ -243,6 +263,9 @@ impl App {
             }
         }
         self.update_stats(old_count);
+        if matches!(action, Action::Up | Action::Down) {
+            self.place();
+        }
         if redraw {
             self.redraw(false);
         }
@@ -257,7 +280,7 @@ impl App {
         let count = self.model.active_gpus.len();
         let changed = self.monitor.update(&self.model.active_gpus);
         if old_count != count {
-            Layout::get(self.hwnd).place(self.edit, count);
+            self.place();
         } else if changed {
             Layout::get(self.hwnd).invalidate_stats(self.hwnd, count);
         }
@@ -271,6 +294,7 @@ impl App {
     unsafe fn tick(&mut self) {
         let old_count = self.model.active_gpus.len();
         let messages_changed = self.model.poll();
+        self.composer.tick(&mut self.model);
         if messages_changed {
             self.pending = true;
         }
@@ -333,12 +357,17 @@ impl App {
             ));
             return;
         }
+        if self.copy_text(&text) {
+            self.copied = true;
+        }
+    }
+    unsafe fn copy_text(&mut self, text: &str) -> bool {
+        let ui = self.model.prefs.ui_language;
         let ok = match &self.sample_out {
-            Some(out) => std::fs::write(out, &text).is_ok(),
-            None => clipboard(self.hwnd, &text),
+            Some(out) => std::fs::write(out, text).is_ok(),
+            None => clipboard(self.hwnd, text),
         };
         if ok {
-            self.copied = true;
             self.tell(ui.pick(
                 "已複製到剪貼簿",
                 "コピーしました",
@@ -355,6 +384,7 @@ impl App {
                 "클립보드 사용 중. 다시 시도하세요.",
             ));
         }
+        ok
     }
     unsafe fn extend(&mut self, p: POINT) {
         if let Some((anchor, _)) = self.drag {
@@ -552,6 +582,7 @@ unsafe extern "system" fn edit_proc(
             access(|app| {
                 if !app.model.sample {
                     SetFocus(hwnd);
+                    app.last_focus = hwnd;
                 }
                 let p = xy(lp);
                 let cp = at_point(hwnd, p).min(app.doc.len());
@@ -632,12 +663,21 @@ unsafe extern "system" fn edit_proc(
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     match msg {
         WM_ERASEBKGND => return 1,
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
+            if let Some(brush) = composer::field_color(wp as HDC, lp as HWND) {
+                return brush;
+            }
+        }
+        WM_COMMAND if lp != 0 => {
+            access(|app| app.field_command(wp, lp as HWND));
+            return 0;
+        }
         WM_GETMINMAXINFO => {
             let limit = &mut *(lp as *mut MINMAXINFO);
             let layout = Layout::get(hwnd);
             limit.ptMinTrackSize = POINT {
                 x: layout.px(378),
-                y: layout.px(345),
+                y: layout.px(435),
             };
             return 0;
         }
@@ -660,6 +700,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     app.monitor.readings(),
                     app.hover,
                     notice,
+                    app.composer.state,
                 );
             })
             .is_some()
@@ -670,7 +711,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         WM_SIZE => {
             if wp != SIZE_MINIMIZED as usize {
                 access(|app| {
-                    Layout::get(hwnd).place(app.edit, app.model.active_gpus.len());
+                    app.place();
                     invalidate(hwnd);
                 });
             }
@@ -697,7 +738,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         WM_SETFOCUS => {
             access(|app| {
                 if !app.model.sample {
-                    SetFocus(app.edit);
+                    let field = if IsWindowVisible(app.last_focus) != 0 {
+                        app.last_focus
+                    } else {
+                        app.edit
+                    };
+                    SetFocus(field);
                 }
             });
             return 0;
@@ -709,7 +755,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         WM_MOUSEMOVE => {
             let p = xy(lp);
             let over = access(|app| {
-                let over = Layout::get(hwnd).hit(p.x, p.y, app.model.active_gpus.len());
+                let over = app.hit(p);
                 if over != app.hover {
                     app.hover = over;
                     if matches!(over, Some(Action::Device | Action::GpuCard(_))) {
@@ -742,7 +788,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         WM_LBUTTONUP => {
             let p = xy(lp);
             access(|app| {
-                if let Some(action) = Layout::get(hwnd).hit(p.x, p.y, app.model.active_gpus.len()) {
+                if let Some(action) = app.hit(p) {
                     app.act(action);
                 }
             });
@@ -927,10 +973,13 @@ unsafe fn open_window(sample_out: Option<PathBuf>) -> Result<Option<HWND>, Start
     if SetWindowSubclass(edit, Some(edit_proc), 2, 0) == 0 {
         return Err(StartupError::Selection);
     }
+    let composer = composer::Composer::create(hwnd, module).ok_or(StartupError::Messages)?;
     model.attach(hwnd as isize);
     let mut app = App {
         hwnd,
         edit,
+        composer,
+        last_focus: edit,
         model,
         inventory: device_menu::Inventory::new(),
         monitor: monitor::Monitor::default(),
@@ -944,7 +993,7 @@ unsafe fn open_window(sample_out: Option<PathBuf>) -> Result<Option<HWND>, Start
         copied: false,
         notice: None,
     };
-    Layout::get(hwnd).place(edit, app.model.active_gpus.len());
+    app.place();
     app.redraw(true);
     UI.with(|ui| *ui.borrow_mut() = Some(app));
     SetTimer(hwnd, 1, 130, None);
@@ -952,11 +1001,19 @@ unsafe fn open_window(sample_out: Option<PathBuf>) -> Result<Option<HWND>, Start
     Ok(Some(hwnd))
 }
 unsafe fn launch(sample_out: Option<PathBuf>) -> Result<(), StartupError> {
-    if open_window(sample_out)?.is_none() {
+    let Some(hwnd) = open_window(sample_out)? else {
         return Ok(());
-    }
+    };
     let mut msg = MSG::default();
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+        if msg.message == WM_KEYDOWN && msg.wParam == VK_TAB as usize {
+            let next =
+                GetNextDlgTabItem(hwnd, GetFocus(), (GetKeyState(VK_SHIFT as i32) < 0) as i32);
+            if !next.is_null() {
+                SetFocus(next);
+                continue;
+            }
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }

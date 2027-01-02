@@ -135,6 +135,38 @@ fn installed_languages() {
 }
 
 #[test]
+#[ignore = "uses the installed model with a synthetic reply and chat translation disabled"]
+fn installed_draft_languages() {
+    use Language::*;
+    let mut app = Model::new(true);
+    app.rows.clear();
+    app.toggle();
+    app.sample = false; // No Discord reader was started for the synthetic session.
+    app.set_draft_target(English);
+    app.set_draft("我們明天一起玩吧。\r\n@Kai".into());
+    for (target, keyword) in [
+        (English, "tomorrow"),
+        (Spanish, "mañana"),
+        (Japanese, "明日"),
+        (Korean, "내일"),
+        (TraditionalChinese, "明天"),
+    ] {
+        app.set_draft_target(target);
+        let start = Instant::now();
+        while app.draft_result().is_none() && start.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(20));
+            app.poll();
+        }
+        let result = app.draft_result().expect("draft timeout").as_ref().unwrap();
+        eprintln!("{} → {result:?}", target.code());
+        assert!(result.to_lowercase().contains(keyword) && result.ends_with("\r\n@Kai"));
+        assert_eq!(app.prefs.target, TraditionalChinese);
+        assert!(!app.prefs.auto && app.rows.is_empty());
+    }
+    app.shutdown();
+}
+
+#[test]
 #[ignore = "synthetic multilingual messages using the installed local model"]
 fn installed_mixed_messages() {
     use Language::TraditionalChinese;
@@ -254,7 +286,7 @@ fn preview_gpu_cards() {
         let pixel_height = r.bottom - r.top;
         assert_eq!(
             (r.left, r.top, pixel_width),
-            (0, layout.px(88), layout.px(width))
+            (0, layout.px(layout.stats_top()), layout.px(width))
         );
         assert!(pixel_height > 0);
 
@@ -369,7 +401,7 @@ fn preview_ui_languages() {
     ] {
         let layout = Layout {
             width,
-            height: 300,
+            height: 510,
             dpi,
         };
         let r = RECT {
@@ -381,7 +413,14 @@ fn preview_ui_languages() {
         for ui in Language::ALL {
             model.prefs.ui_language = ui;
             let bmp = render_bitmap(r, dpi, |dc| unsafe {
-                layout.paint_contents(dc, &model, &gpu, None, None);
+                layout.paint_contents(
+                    dc,
+                    &model,
+                    &gpu,
+                    None,
+                    None,
+                    crate::chrome::DraftState::Empty,
+                );
             });
             std::fs::write(dir.join(format!("ui-{}-{width}-{dpi}.bmp", ui.code())), bmp).unwrap();
         }
