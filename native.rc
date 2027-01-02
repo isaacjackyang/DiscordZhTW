@@ -2,8 +2,8 @@
 1 ICON "Translate.ico"
 1 24 "app.manifest"
 1 VERSIONINFO
-FILEVERSION 2,5,1,0
-PRODUCTVERSION 2,5,1,0
+FILEVERSION 2,6,0,0
+PRODUCTVERSION 2,6,0,0
 FILEOS 0x40004L
 FILETYPE 1
 BEGIN
@@ -13,8 +13,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Discord 繁中翻譯"
       VALUE "ProductName", "Discord 繁中翻譯"
-      VALUE "ProductVersion", "2.5.1"
-      VALUE "FileVersion", "2.5.1"
+      VALUE "ProductVersion", "2.6.0"
+      VALUE "FileVersion", "2.6.0"
       VALUE "OriginalFilename", "DiscordZhTW.exe"
     END
   END

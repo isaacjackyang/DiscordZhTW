@@ -16,9 +16,14 @@ fn language_menus_mark_only_their_own_choice() {
     let mut prefs = Model::new(true).prefs;
     for ui in Language::ALL {
         prefs.ui_language = ui;
-        for target in Language::ALL {
+        for (index, target) in Language::ALL.into_iter().enumerate() {
             prefs.target = target;
-            for (action, expected) in [(Action::UiLanguage, ui), (Action::Target, target)] {
+            prefs.draft_target = Language::ALL[(index + 1) % Language::ALL.len()];
+            for (action, expected) in [
+                (Action::UiLanguage, ui),
+                (Action::Target, target),
+                (Action::DraftTarget, prefs.draft_target),
+            ] {
                 unsafe {
                     let menu = language_menu(action, &prefs).unwrap();
                     assert_eq!(GetMenuItemCount(menu), 2 + Language::ALL.len() as i32);

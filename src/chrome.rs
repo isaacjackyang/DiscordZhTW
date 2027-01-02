@@ -1,3 +1,4 @@
+mod draft;
 use crate::{
     device_menu::short_name,
     document::{rgb, BACK},
@@ -7,6 +8,7 @@ use crate::{
     telemetry::Reading,
     wide,
 };
+pub use draft::{DraftLayout, DraftState, FIELD_COLOR};
 use std::ptr::null;
 use windows_sys::{
     core::w,
@@ -27,6 +29,10 @@ pub enum Action {
     Latest,
     UiLanguage,
     Target,
+    DraftToggle,
+    DraftTarget,
+    DraftClear,
+    DraftCopy,
     Device,
     GpuCard(usize),
 }
@@ -40,7 +46,6 @@ pub struct Layout {
 const CARD_MARGIN: i32 = 12;
 const CARD_GAP: i32 = 10;
 const CARD_HEIGHT: i32 = 34;
-const STATS_TOP: i32 = 88;
 
 fn readings_for<'a>(gpu: &GpuInfo, data: &'a [Reading]) -> Option<&'a Reading> {
     data.iter().find(|r| r.uuid == gpu.uuid)
@@ -82,19 +87,31 @@ impl Layout {
             bottom: self.px(y + h),
         }
     }
+    pub(crate) fn stats_top(&self) -> i32 {
+        if self.width < 600 {
+            124
+        } else {
+            88
+        }
+    }
     fn edit_top(&self, count: usize) -> i32 {
         if count == 0 {
-            return STATS_TOP;
+            return self.stats_top();
         }
         let (_, top, _) = self.stats_item(count, count - 1);
         top + CARD_HEIGHT + 6
     }
     pub(crate) fn stats_area(&self, count: usize) -> RECT {
-        self.rect(0, STATS_TOP, self.width, self.edit_top(count) - STATS_TOP)
+        self.rect(
+            0,
+            self.stats_top(),
+            self.width,
+            self.edit_top(count) - self.stats_top(),
+        )
     }
     fn stats_item(&self, count: usize, i: usize) -> (i32, i32, i32) {
         let available = self.width - 2 * CARD_MARGIN;
-        let y = STATS_TOP + 4;
+        let y = self.stats_top() + 4;
         if count == 2 && self.width >= 700 {
             let first = (available - CARD_GAP) / 2;
             let offset = if i == 0 { 0 } else { first + CARD_GAP };
@@ -126,14 +143,14 @@ impl Layout {
             InvalidateRect(hwnd, &self.stats_area(count), 0);
         }
     }
-    pub unsafe fn place(&self, edit: HWND, count: usize) {
+    pub unsafe fn place(&self, edit: HWND, count: usize, draft: &DraftLayout) {
         let top = self.px(self.edit_top(count));
         MoveWindow(
             edit,
             0,
             top,
             self.px(self.width),
-            (self.px(self.height - 42) - top).max(1),
+            (draft.top - top).max(1),
             1,
         );
     }
@@ -283,13 +300,13 @@ impl Layout {
         self.width < 516
     }
     fn target_width(&self) -> i32 {
-        if self.width < 560 {
-            100
+        if self.width < 600 {
+            (self.width - 32) / 2
         } else {
-            180
+            ((self.width - 264) / 2).min(228)
         }
     }
-    fn controls(&self) -> [(Action, RECT); 11] {
+    fn controls(&self) -> [(Action, RECT); 12] {
         use Action::*;
         let w = self.width;
         let y = self.height - 36;
@@ -309,6 +326,7 @@ impl Layout {
         };
         let ui_x = ui_end - ui_width;
         let target_width = self.target_width();
+        let target_y = self.stats_top() - 30;
         [
             (Auto, self.rect(12, 10, (ui_x - 18).min(222), 36)),
             (UiLanguage, self.rect(ui_x, 12, ui_width, 30)),
@@ -327,7 +345,11 @@ impl Layout {
             (Device, self.room_line().1),
             (
                 Target,
-                self.rect(w - 12 - target_width, 58, target_width, 27),
+                self.rect(w - 20 - 2 * target_width, target_y, target_width, 27),
+            ),
+            (
+                DraftTarget,
+                self.rect(w - 12 - target_width, target_y, target_width, 27),
             ),
             (Latest, self.rect(w - 198, y, 60, 29)),
             (Pin, self.rect(w - 136, y, 48, 29)),
@@ -336,8 +358,12 @@ impl Layout {
         ]
     }
     fn room_line(&self) -> (RECT, RECT, RECT) {
-        let badge_x = self.width - 106 - self.target_width();
-        let count_width = if self.width < 440 { 44 } else { 87 };
+        let badge_x = if self.width < 600 {
+            self.width - 98
+        } else {
+            self.width - 114 - 2 * self.target_width()
+        };
+        let count_width = if badge_x < 200 { 44 } else { 87 };
         let count_x = badge_x - 10 - count_width;
         (
             self.rect(18, 56, count_x - 26, 31),
@@ -480,6 +506,7 @@ impl Layout {
         readings: &[Reading],
         hover: Option<Action>,
         notice: Option<&str>,
+        draft: DraftState,
     ) {
         let mut paint = PAINTSTRUCT::default();
         let target = BeginPaint(hwnd, &mut paint);
@@ -520,7 +547,7 @@ impl Layout {
             EndPaint(hwnd, &paint);
             return;
         }
-        self.paint_contents(dc, model, readings, hover, notice);
+        self.paint_contents(dc, model, readings, hover, notice, draft);
         BitBlt(
             target,
             0,
@@ -544,6 +571,7 @@ impl Layout {
         readings: &[Reading],
         hover: Option<Action>,
         notice: Option<&str>,
+        draft: DraftState,
     ) {
         let (w, h) = (self.width, self.height);
         let ui = model.prefs.ui_language;
@@ -578,10 +606,9 @@ impl Layout {
             white,
             8,
         );
-        let target = model
-            .prefs
-            .target
-            .target_button(ui, self.target_width() == 100);
+        let compact = self.target_width() < 220;
+        let target = model.prefs.target.target_button(ui, compact, false);
+        let reply = model.prefs.draft_target.target_button(ui, compact, true);
         let auto_label = ui.pick(
             "自動翻譯",
             "自動翻訳",
@@ -650,7 +677,10 @@ impl Layout {
                 || (action == Action::Pin && model.prefs.pin);
             if active
                 || hover == Some(action)
-                || matches!(action, Action::Target | Action::UiLanguage)
+                || matches!(
+                    action,
+                    Action::Target | Action::DraftTarget | Action::UiLanguage
+                )
             {
                 self.shape(
                     dc,
@@ -659,6 +689,10 @@ impl Layout {
                         0x5658c9
                     } else if hover == Some(action) {
                         0x383b52
+                    } else if action == Action::DraftTarget {
+                        0x1b3b39
+                    } else if action == Action::Target {
+                        0x33324f
                     } else {
                         0x292c3b
                     },
@@ -667,6 +701,10 @@ impl Layout {
             }
             let ink = if active || hover == Some(action) {
                 white
+            } else if action == Action::DraftTarget {
+                0x90f0cd
+            } else if action == Action::Target {
+                0xd2ceff
             } else {
                 muted
             };
@@ -676,6 +714,7 @@ impl Layout {
                     continue;
                 }
                 Action::Target => target.as_str(),
+                Action::DraftTarget => reply.as_str(),
                 Action::Display(Mode::Translation) if self.compact_tabs() => {
                     ui.pick("譯文", "訳文", "Target", "Trad.", "번역")
                 }
@@ -703,20 +742,31 @@ impl Layout {
         self.text(dc, room_rect, room, 0xd5d9ea, 14, 700, DT_LEFT);
         let count = model.rows.len();
         let count_label = match ui {
-            Language::TraditionalChinese if w >= 440 => format!("畫面中 {count} 則"),
+            Language::TraditionalChinese if count_rect.right - count_rect.left >= self.px(80) => {
+                format!("畫面中 {count} 則")
+            }
             Language::TraditionalChinese => format!("{count} 則"),
             Language::Japanese => format!("{count} 件"),
             Language::Korean => format!("{count}개"),
-            Language::English if w >= 440 => format!("{count} visible"),
-            Language::Spanish if w >= 440 && count == 1 => "1 visible".to_owned(),
-            Language::Spanish if w >= 440 => format!("{count} visibles"),
+            Language::English if count_rect.right - count_rect.left >= self.px(80) => {
+                format!("{count} visible")
+            }
+            Language::Spanish
+                if count_rect.right - count_rect.left >= self.px(80) && count == 1 =>
+            {
+                "1 visible".to_owned()
+            }
+            Language::Spanish if count_rect.right - count_rect.left >= self.px(80) => {
+                format!("{count} visibles")
+            }
             _ => count.to_string(),
         };
         self.text(dc, count_rect, &count_label, muted, 12, 400, DT_RIGHT);
         self.paint_stats(dc, &model.active_gpus, readings, hover, ui);
+        let panel = self.draft(model.prefs.draft_open);
         if model.rows.is_empty() {
             let top = self.edit_top(model.active_gpus.len());
-            let room = h - 42 - top;
+            let room = panel.top * 96 / self.dpi - top;
             let center = top + room / 2;
             let title = if model.read_error {
                 ui.pick(
@@ -778,9 +828,18 @@ impl Layout {
                 );
             }
         }
+        self.paint_draft(dc, &panel, model, draft, hover);
         let hint = match hover {
+            Some(Action::DraftTarget) => Some(ui.target_label(true)),
+            Some(Action::DraftCopy) if draft == DraftState::Ready => Some(ui.pick(
+                "複製譯文 · Ctrl+Enter",
+                "翻訳をコピー · Ctrl+Enter",
+                "Copy translation · Ctrl+Enter",
+                "Copiar traducción · Ctrl+Enter",
+                "번역 복사 · Ctrl+Enter",
+            )),
             Some(Action::UiLanguage) => Some(ui.ui_label()),
-            Some(Action::Target) => Some(ui.target_label()),
+            Some(Action::Target) => Some(ui.target_label(false)),
             Some(Action::Auto) => Some(auto_label),
             _ => None,
         };
@@ -850,7 +909,7 @@ fn separate_card_for_each_gpu_in_wide_narrow_and_compact_layouts() {
         for dpi in [96, 120, 144, 192] {
             for height in [300, 650] {
                 let bar = Layout { dpi, width, height };
-                assert_eq!(bar.edit_top(0), STATS_TOP);
+                assert_eq!(bar.edit_top(0), bar.stats_top());
                 for count in 1..=2 {
                     let area = bar.stats_area(count);
                     let stacked = count == 2 && width < 700;
@@ -925,8 +984,9 @@ fn device_selector_fits_header_and_uses_whole_hit_area() {
                 .unwrap()
                 .1;
             assert!(room.right - room.left >= bar.px(60));
-            assert!(room.right < count.left && count.right < badge.left && badge.right < lang.left);
-            assert!(badge.bottom < bar.px(STATS_TOP));
+            assert!(room.right < count.left && count.right < badge.left);
+            assert!(badge.right < lang.left || badge.bottom < lang.top);
+            assert!(badge.bottom < bar.px(bar.stats_top()));
             for n in 0..=2 {
                 assert_eq!(
                     bar.hit(badge.left + 1, badge.top + 1, n),

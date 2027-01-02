@@ -65,13 +65,22 @@ impl Language {
             "인터페이스 언어",
         )
     }
-    pub fn target_label(self) -> &'static str {
+    pub fn target_label(self, outgoing: bool) -> &'static str {
+        if outgoing {
+            return self.pick(
+                "對方看 · 我的回覆",
+                "相手用 · 自分の返信",
+                "Reply language",
+                "Idioma de mis respuestas",
+                "상대방용 · 답장 언어",
+            );
+        }
         self.pick(
-            "翻譯成",
-            "翻訳先",
-            "Translate to",
-            "Traducir al",
-            "번역 언어",
+            "我看 · 收到的訊息",
+            "自分用 · 受信メッセージ",
+            "Reading language",
+            "Idioma de lectura",
+            "나에게 표시할 언어",
         )
     }
     // The language being named, and the UI in which to name it, are independent.
@@ -104,17 +113,18 @@ impl Language {
             format!("{local}  ·  {native}")
         }
     }
-    pub fn target_button(self, ui: Self, compact: bool) -> String {
+    pub fn target_button(self, ui: Self, compact: bool, outgoing: bool) -> String {
         let label = if compact && self == Self::TraditionalChinese {
-            ui.pick("繁體中文", "繁体字", "zh-TW", "zh-TW", "중국어 번체")
+            ui.pick("繁體中文", "繁体字", "zh-TW", "zh-TW", "번체")
         } else {
             self.name(ui)
         };
-        if compact {
-            format!("{label} ▾")
+        let role = if outgoing {
+            ui.pick("對方看", "相手用", "Reply", "Escribir", "답장")
         } else {
-            format!("→ {label} ▾")
-        }
+            ui.pick("我看", "自分用", "Read", "Leer", "읽기")
+        };
+        format!("{role}  ·  {label} ▾")
     }
     pub fn prompt(self) -> &'static str {
         match self {
