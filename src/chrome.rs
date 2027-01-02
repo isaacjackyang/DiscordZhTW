@@ -79,7 +79,7 @@ impl Layout {
     pub fn px(&self, n: i32) -> i32 {
         (n * self.dpi + 48) / 96
     }
-    fn rect(&self, x: i32, y: i32, w: i32, h: i32) -> RECT {
+    pub(crate) fn rect(&self, x: i32, y: i32, w: i32, h: i32) -> RECT {
         RECT {
             left: self.px(x),
             top: self.px(y),
@@ -392,7 +392,7 @@ impl Layout {
             .find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
             .map(|c| c.0)
     }
-    unsafe fn shape(&self, dc: HDC, r: RECT, color: u32, radius: i32) {
+    pub(crate) unsafe fn shape(&self, dc: HDC, r: RECT, color: u32, radius: i32) {
         let brush = CreateSolidBrush(rgb(color));
         if radius == 0 {
             FillRect(dc, &r, brush);
@@ -445,7 +445,7 @@ impl Layout {
         self.text(dc, arrow, "▾", ink, 13, 600, DT_CENTER);
     }
     #[allow(clippy::too_many_arguments)]
-    unsafe fn text(
+    pub(crate) unsafe fn text(
         &self,
         dc: HDC,
         mut r: RECT,

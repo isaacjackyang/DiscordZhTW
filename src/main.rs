@@ -13,6 +13,7 @@ mod model;
 mod monitor;
 mod reader;
 mod segments;
+mod setup;
 mod telemetry;
 mod translate;
 #[cfg(test)]
@@ -1029,6 +1030,35 @@ fn main() {
         None
     };
     let testing = sample.is_some();
+    if !testing {
+        match setup::prepare() {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                if setup::install_only() {
+                    eprintln!("{error}");
+                } else {
+                    let ui = model::Prefs::load().ui_language;
+                    let advice = ui.pick(
+                        "請關閉舊版翻譯窗後再試一次。",
+                        "以前の翻訳ウィンドウを閉じて再試行してください。",
+                        "Close any previous translator window and retry.",
+                        "Cierra la ventana anterior del traductor e inténtalo de nuevo.",
+                        "이전 번역 창을 닫고 다시 시도하세요.",
+                    );
+                    unsafe {
+                        MessageBoxW(
+                            null_mut(),
+                            wide(&format!("{error}\n{advice}")).as_ptr(),
+                            wide(ui.title()).as_ptr(),
+                            MB_ICONERROR,
+                        );
+                    }
+                }
+                std::process::exit(1);
+            }
+        }
+    }
     unsafe {
         if let Err(error) = launch(sample) {
             if !testing {

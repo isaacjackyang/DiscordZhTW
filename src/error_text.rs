@@ -53,11 +53,11 @@ const DIAGNOSTICS: &[[&str; 5]] = &[
         "llama-server를 찾을 수 없습니다. 프로그램 경로를 확인하세요",
     ],
     [
-        "模型檔缺失，請執行 Get-Model.ps1",
-        "モデルがありません。Get-Model.ps1 を実行してください",
-        "Model missing. Run Get-Model.ps1",
-        "Falta el modelo. Ejecuta Get-Model.ps1",
-        "모델 파일이 없습니다. Get-Model.ps1을 실행하세요",
+        "模型檔缺失，請重開翻譯窗以修復",
+        "モデルが見つかりません。再起動して修復してください",
+        "Model missing. Restart the translator to repair it",
+        "Falta el modelo. Reinicia el traductor para repararlo",
+        "모델이 없습니다. 번역기를 다시 시작하여 복구하세요",
     ],
     [
         "無法建立本機翻譯程序群組",
@@ -121,9 +121,10 @@ fn localized_diagnostics_keep_recovery_steps_and_unknown_details() {
             let text = lang.error_text(original);
             assert!(!text.is_empty());
             assert_eq!(text == original, lang == Language::TraditionalChinese);
-            for name in ["llama-server", "Get-Model.ps1"] {
-                assert_eq!(text.contains(name), original.contains(name));
-            }
+            assert_eq!(
+                text.contains("llama-server"),
+                original.contains("llama-server")
+            );
         }
         assert_eq!(lang.error_text("OS error 5"), "OS error 5");
     }

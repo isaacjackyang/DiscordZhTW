@@ -1,6 +1,24 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
+    // Official standalone builds can supply the VS x64 app-local CRT for
+    // llama-server. Never take redistributable files from System32 or PATH.
+    println!("cargo:rerun-if-env-changed=DISCORD_ZHTW_VC_REDIST");
+    println!("cargo:rustc-check-cfg=cfg(bundled_vc)");
+    if let Some(dir) = env::var_os("DISCORD_ZHTW_VC_REDIST") {
+        let dir = PathBuf::from(dir);
+        assert!(dir.is_absolute());
+        for name in ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"] {
+            let src = dir.join(name);
+            println!("cargo:rerun-if-changed={}", src.display());
+            fs::copy(
+                src,
+                PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(name),
+            )
+            .expect("x64 VC redistributable");
+        }
+        println!("cargo:rustc-cfg=bundled_vc");
+    }
     for file in ["Translate.ico", "native.rc", "app.manifest"] {
         println!("cargo:rerun-if-changed={file}");
     }

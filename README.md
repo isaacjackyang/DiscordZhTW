@@ -1,15 +1,23 @@
-# Discord 繁中翻譯 2.6.0
+# Discord 繁中翻譯 2.7.0
 
 Windows x64 的 Discord 桌面翻譯工具。原生 Rust 視窗會跟隨目前頻道和捲動位置，支援繁體中文、日文、英文、西班牙文和韓文。翻譯在本機執行，可使用純 CPU 或一至兩張 NVIDIA 顯卡。
 
 ## 下載與安裝
 
-1. 從 [GitHub Releases](https://github.com/isaacjackyang/DiscordZhTW/releases/latest) 下載檔名以 `-windows-x64.zip` 結尾的預編譯套件，完整解壓縮。另附的 `SHA256SUMS.txt` 可用於核對下載檔。
-2. 首次安裝需要網路。安裝程式會從 Hugging Face 下載 [Tencent HY-MT1.5-1.8B Q6_K](https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF) 模型（約 1.47 GB），並從 GitHub 下載 [llama.cpp b13837](https://github.com/ggml-org/llama.cpp/releases/tag/b13837)。請先閱讀 [模型授權及適用地區](https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF/blob/265b2e615a7dc9b06c435dc878829ad99a512ba2/License.txt)。安裝腳本會核對模型和引擎壓縮檔的 SHA-256。
-3. 關閉舊版翻譯窗，在解壓縮的資料夾開啟 PowerShell，執行 `.\Install.ps1`。預編譯套件不需要 Rust。預設會沿用已安裝的引擎。全新安裝會在偵測到 `nvidia-smi` 時下載 CUDA 13.5 版（約 657 MB），否則下載 CPU 版（約 28 MB）。如需指定引擎，可執行 `.\Install.ps1 -Engine CPU` 或 `.\Install.ps1 -Engine CUDA`。
-4. 雙擊桌面上的「Discord 繁中翻譯」，再開啟 Discord 桌面版聊天室。首次載入本機模型需要幾秒鐘。
+1. 下載 [DiscordZhTW-v2.7.0-windows-x64.exe](https://github.com/isaacjackyang/DiscordZhTW/releases/download/v2.7.0/DiscordZhTW-v2.7.0-windows-x64.exe)（約 5.02 MB）。可用 [SHA256SUMS.txt](https://github.com/isaacjackyang/DiscordZhTW/releases/download/v2.7.0/SHA256SUMS.txt) 核對下載檔。若正在升級，請先複製需要保留的草稿並關閉舊版翻譯窗。
+2. 雙擊 EXE，程式會自動偵測顯示卡、核對現有檔案並補齊缺少的元件。進度窗顯示目前檔案、下載量、速度及預計剩餘時間。取消或連線中斷後，重新執行即可接續下載。
+3. 安裝完成後會自動開啟翻譯窗。日後雙擊桌面「Discord 繁中翻譯」即可使用，無須解壓縮、操作 PowerShell、安裝 Rust 或另開翻譯服務。
 
-主程式會安裝至 `%LOCALAPPDATA%\DiscordZhTW\App`。更新時沿用既有偏好設定與已通過校驗的模型。指定引擎重新安裝時，原先的引擎會保留在同一資料夾下的 `Runtime-backup-*` 目錄中。
+全新安裝需要網路，請先閱讀 [模型授權及適用地區](https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF/blob/265b2e615a7dc9b06c435dc878829ad99a512ba2/License.txt)。程式從 Hugging Face 下載 [Tencent HY-MT1.5-1.8B Q6_K](https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF) 模型（約 1.47 GB），並從 GitHub 下載 [llama.cpp b13837](https://github.com/ggml-org/llama.cpp/releases/tag/b13837)。若偵測到支援 CUDA 13、運算能力至少 7.5 且顯存達 3,500 MiB 的 NVIDIA 顯卡，會選擇 CUDA 版（約 657 MB，含 CPU 支援）。其他情況使用 CPU 版（約 28 MB）。下載與解壓縮期間建議保留 3 GB 可用磁碟空間。
+
+安裝位置為 `%LOCALAPPDATA%\DiscordZhTW`。更新沿用原本的偏好設定，先核對模型及引擎檔案的 SHA-256，僅下載需要補齊的套件。若 Windows 缺少引擎使用的 Visual C++ 執行庫，單檔發行版會在自己的 `Runtime` 目錄補上缺少的 DLL。程式會在 `Previous` 備份被替換的舊版 EXE。驗證通過後會在 `installation.json` 記錄版本、大小和修改時間，日常啟動無須重新讀取整份模型。安裝完成後可以離線翻譯。
+
+### 進階選項
+
+- `--cpu` 首次安裝只下載 CPU 引擎，本次執行使用 CPU。日後更換顯卡可用 `--repair` 重新偵測。
+- `--repair` 重新核對 SHA-256，檔案完整就不重新下載。
+- `--offline` 禁止安裝程式連網，缺少必要檔案時會提示失敗。
+- `--install-only` 背景安裝，完成後直接退出。可加 `--no-shortcut` 略過建立桌面捷徑。
 
 ## 閱讀訊息與翻譯回覆
 
@@ -74,7 +82,9 @@ Windows x64 的 Discord 桌面翻譯工具。原生 Rust 視窗會跟隨目前�
 
 ## 從原始碼建置與測試
 
-需要 Windows x64、Rust MSVC 工具鏈、Visual Studio C++ 建置工具及 Windows SDK。先關閉翻譯窗，在含有 `Cargo.toml` 的專案目錄用 PowerShell 執行 `.\Install.ps1`。也可用 `-LlamaBin` 指定已解壓縮的 llama.cpp b13837 目錄，CUDA 版需將配套的 CUDA 執行庫放在同一目錄。
+需要 Windows x64、Rust MSVC 工具鏈、Visual Studio C++ 建置工具及 Windows SDK。在含有 `Cargo.toml` 的專案目錄執行 `cargo build --locked --release`，預設產物為 `target\release\DiscordZhTW.exe`。這個檔案已內建安裝流程、OpenCC 字典和授權聲明，可以單獨分發。舊版安裝腳本不參與單檔版的安裝。
+
+製作包含翻譯引擎所需 Visual C++ 執行庫的版本時，請先將環境變數 `DISCORD_ZHTW_VC_REDIST` 設為 Visual Studio Redist 裡的 x64 `Microsoft.VC*.CRT` 目錄絕對路徑，並確認可分發這些元件。不設定時仍可建置，目標電腦須已有引擎所需的 Visual C++ x64 執行庫。更新 Rust 依賴時請同步更新 `THIRD-PARTY-NOTICES.txt`。更換 llama.cpp 版本時需一併更新封存檔大小、SHA-256 與 `src/setup` 中的逐檔驗證清單。
 
 ```powershell
 cargo test --locked --release

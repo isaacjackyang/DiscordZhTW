@@ -603,7 +603,7 @@ impl Server {
             return Err("找不到 llama-server，請檢查程式路徑".into());
         }
         if !model.metadata().is_ok_and(|m| m.len() == 1_474_785_216) {
-            return Err("模型檔缺失，請執行 Get-Model.ps1".into());
+            return Err("模型檔缺失，請重開翻譯窗以修復".into());
         }
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| IO_ERROR)?;
         let addr = listener.local_addr().map_err(|_| IO_ERROR)?;
