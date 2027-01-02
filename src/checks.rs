@@ -124,12 +124,48 @@ fn installed_languages() {
         ("우리 내일 같이 놀까요?", Spanish, "mañana"),
         ("Let's meet tomorrow afternoon.", Korean, "내일"),
     ] {
-        let text = translate::run_to(src, target, &|| false, |s| {
-            engine.translate(s, target, &|| false)
+        let text = translate::run_to(src, target, &|| false, |s, source| {
+            engine.translate(s, source, target, &|| false)
         })
         .unwrap();
         eprintln!("{src} → {text}");
         assert!(text.to_lowercase().contains(keyword));
+    }
+    engine.stop();
+}
+
+#[test]
+#[ignore = "synthetic multilingual messages using the installed local model"]
+fn installed_mixed_messages() {
+    use Language::TraditionalChinese;
+    let engine = engine::Engine::new();
+    let foreign = regex::Regex::new(r"[a-zA-Z가-힣ぁ-んァ-ヺ]").unwrap();
+    for (input, preserved) in [
+        (
+            "立入禁止。関係者以外立入禁止！",
+            "禁止進入。非相關人員禁止進入！",
+        ),
+        (
+            "明天一起吃飯嗎？ Can you book a table? ¿Cuántas personas vienen? 저는 두 명이에요.",
+            "明天一起吃飯嗎？",
+        ),
+        (
+            "大家好！Let's meet at 8. 明日もよろしく！ Gracias por venir. 감사합니다!",
+            "8",
+        ),
+        ("大家好 こんにちは 안녕하세요 Hello gracias", "大家好"),
+        ("這是原本的問句嗎？ 本日20時配信開始", "今天 20 點開始直播"),
+        ("明日午後八時集合、遅刻厳禁", "集合"),
+    ] {
+        let answer = translate::run_to(input, TraditionalChinese, &|| false, |s, lang| {
+            engine.translate(s, lang, TraditionalChinese, &|| false)
+        })
+        .unwrap();
+        eprintln!("{input} → {answer}");
+        assert!(answer.contains(preserved) && !foreign.is_match(&answer));
+        if input.contains("두 명") {
+            assert!(answer.contains("兩人"));
+        }
     }
     engine.stop();
 }

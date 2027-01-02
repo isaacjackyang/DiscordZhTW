@@ -1,6 +1,6 @@
 //! Private, on-demand native llama.cpp process. Only message text reaches the
 //! local inference endpoint. No shell, proxy, disk cache or remote provider.
-use crate::language::Language;
+use crate::{language::Language, segments::Source};
 use serde_json::{json, Value};
 use std::{
     env,
@@ -265,6 +265,7 @@ impl Engine {
     pub fn translate(
         &self,
         input: &str,
+        source: Source,
         target: Language,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<String, String> {
@@ -284,10 +285,10 @@ impl Engine {
             i
         };
         let peer = devices.get(1 - index);
-        let result = devices[index].translate(input, target, &abort, peer);
+        let result = devices[index].translate(input, source, target, &abort, peer);
         self.loads.lock().unwrap_or_else(|err| err.into_inner())[index] -= 1;
         if let Some(other) = peer.filter(|_| result.is_err() && !abort()) {
-            return other.translate(input, target, &abort, None);
+            return other.translate(input, source, target, &abort, None);
         }
         result
     }
@@ -346,6 +347,7 @@ impl Worker {
     fn translate(
         &self,
         input: &str,
+        source: Source,
         target: Language,
         cancelled: &dyn Fn() -> bool,
         peer: Option<&Worker>,
@@ -353,11 +355,9 @@ impl Worker {
         let epoch = self.epoch.load(Ordering::SeqCst);
         let abort = || self.epoch.load(Ordering::SeqCst) != epoch || cancelled();
         let endpoint = self.ready(epoch, &abort, peer)?;
-        let language = target.prompt();
         let payload = json!({
             "model": endpoint.alias, "stream": false,
-            "messages": [{ "role": "user", "content":
-                format!("請將以下文字翻譯成{language}，保留所有阿拉伯數字、網址、表情符號和換行。只輸出翻譯結果，不要額外解釋：\n\n{input}") }],
+            "messages": [{ "role": "user", "content": source.instruction(input, target) }],
             "temperature": 0.0, "top_k": 20, "top_p": 0.6, "repeat_penalty": 1.05,
             "max_tokens": (input.encode_utf16().count() * 3 + 48).clamp(96,1536),
         });

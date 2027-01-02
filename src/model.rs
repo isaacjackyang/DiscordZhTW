@@ -591,8 +591,8 @@ impl Model {
                 let window = self.window.clone();
                 thread::spawn(move || {
                     let stopped = || cancel.load(Ordering::Acquire);
-                    let result = translate::run_to(&input, target, &stopped, |s| {
-                        engine.translate(s, target, &stopped)
+                    let result = translate::run_to(&input, target, &stopped, |s, source| {
+                        engine.translate(s, source, target, &stopped)
                     });
                     if !stopped() && tx.send((cancel, result)).is_ok() {
                         notify(&window);
